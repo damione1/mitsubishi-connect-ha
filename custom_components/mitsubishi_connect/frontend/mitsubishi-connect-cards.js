@@ -1,5 +1,10 @@
 const DOMAIN = "mitsubishi_connect";
 
+// Cached telemetry can keep reporting the engine as running long after it has
+// stopped (a stale "on" that persists for hours). Past this age, with no fresher
+// sign of life, treat it as stopped so the dashboard offers Start, not only Stop.
+const ENGINE_STALE_MS = 10 * 60 * 1000;
+
 const ROLES = {
   lock: { domain: "button", key: "lock_doors", suffixes: ["lock_doors"] },
   unlock: { domain: "button", key: "unlock_doors", suffixes: ["unlock_doors"] },
@@ -396,6 +401,7 @@ class MitsubishiBaseCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._u = "mc" + ++uidSeq;
     this._pending = null;
+    this._engineTimer = null;
     this._msg = null;
     this._confirm = null;
     this._flashUntil = 0;
@@ -427,10 +433,12 @@ class MitsubishiBaseCard extends HTMLElement {
 
   disconnectedCallback() {
     this._cancelHold();
+    this._clearEngineTimer();
   }
 
   _render() {
     this._cancelHold();
+    this._clearEngineTimer();
     this._draw();
   }
 
@@ -492,6 +500,30 @@ class MitsubishiBaseCard extends HTMLElement {
   }
 
   _on(role) { return this._st(role)?.state === "on"; }
+
+  _clearEngineTimer() {
+    if (this._engineTimer) { clearTimeout(this._engineTimer); this._engineTimer = null; }
+  }
+
+  _engineOn() {
+    const s = this._st("engine");
+    if (!s || s.state !== "on") return false;
+    // Freshest evidence the engine is really running: when the sensor last flipped
+    // to on, or when Start was last pressed (a button's state is the ISO time of
+    // its last press). A Start that follows an already-stale "on" leaves the sensor
+    // state unchanged, so last_changed stays old and only the press timestamp moves.
+    let anchor = Date.parse(s.last_changed);
+    const press = this._st("start_engine");
+    if (press && press.state) {
+      const p = Date.parse(press.state);
+      if (!Number.isNaN(p) && (Number.isNaN(anchor) || p > anchor)) anchor = p;
+    }
+    if (Number.isNaN(anchor)) return true;
+    const left = ENGINE_STALE_MS - (Date.now() - anchor);
+    if (left <= 0) return false;
+    if (!this._engineTimer) this._engineTimer = setTimeout(() => { this._engineTimer = null; this._render(); }, left + 1000);
+    return true;
+  }
 
   _fmt(role) {
     const s = this._st(role);
@@ -579,7 +611,7 @@ class MitsubishiBaseCard extends HTMLElement {
       case "refresh": return this._run("refresh", "button", "press", "refresh");
       case "locate": return this._run("locate", "button", "press", "locate");
       case "engine":
-        if (this._on("engine")) return this._run("engine_off", "button", "press", "stop_engine");
+        if (this._engineOn()) return this._run("engine_off", "button", "press", "stop_engine");
         {
           const o = this._openings();
           const text = o.open.length ? o.open.join(", ") + " " + t.open + t.sep + t.blocked + ". " + t.confirmStartText : t.confirmStartText;
@@ -693,7 +725,7 @@ class MitsubishiVehicleCard extends MitsubishiBaseCard {
     if (!this._hass || !this._config) return;
     if (!this._map.start_engine && !this._map.lock) return this._emptyCard();
     const t = this.t;
-    const engineOn = this._on("engine");
+    const engineOn = this._engineOn();
     const o = this._openings();
     const trunkOpen = this._on("trunk");
     const e = this._energy();
@@ -757,7 +789,7 @@ class MitsubishiClimateCard extends MitsubishiBaseCard {
     if (!this._hass || !this._config) return;
     if (!this._map.start_engine && !this._map.temperature) return this._emptyCard();
     const t = this.t;
-    const engineOn = this._on("engine");
+    const engineOn = this._engineOn();
     const s = this._st("temperature");
     const unit = s ? s.attributes.unit_of_measurement || "°C" : "°C";
     const val = s && !isNaN(Number(s.state)) ? Number(s.state).toLocaleString(this._hass.locale?.language, { maximumFractionDigits: 1 }) : "--";
@@ -785,7 +817,7 @@ class MitsubishiVehicleTile extends MitsubishiBaseCard {
     if (!this._hass || !this._config) return;
     if (!this._map.start_engine && !this._map.lock) return this._emptyCard();
     const t = this.t;
-    const engineOn = this._on("engine");
+    const engineOn = this._engineOn();
     const o = this._openings();
     const e = this._energy();
     const line = this._msg ? this._msg.text : (engineOn ? t.running : t.parked) + (o.open.length ? " · " + o.open.join(", ") + " " + t.open : "");
