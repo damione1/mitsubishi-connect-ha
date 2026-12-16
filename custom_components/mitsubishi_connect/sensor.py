@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
@@ -35,7 +36,17 @@ async def async_setup_entry(
                 MitsubishiLastUpdateSensor(coordinator, vin),
             ]
         )
+        entities.extend(
+            MitsubishiCommandConfirmedSensor(coordinator, vin, command, name)
+            for command, name in _COMMAND_SENSORS
+        )
         if state.is_phev:
+            entities.extend(
+                [
+                    MitsubishiCommandConfirmedSensor(coordinator, vin, command, name)
+                    for command, name in _PHEV_COMMAND_SENSORS
+                ]
+            )
             entities.extend(
                 [
                     MitsubishiBatterySensor(coordinator, vin),
@@ -146,6 +157,56 @@ class MitsubishiLastUpdateSensor(MitsubishiVehicleEntity, SensorEntity):
             return datetime.fromtimestamp(ts, tz=timezone.utc)
         except (TypeError, ValueError, OSError):
             return None
+
+
+_COMMAND_SENSORS: tuple[tuple[str, str], ...] = (
+    ("start_engine", "Last Remote Start"),
+    ("stop_engine", "Last Remote Stop"),
+    ("lock_doors", "Last Lock"),
+    ("unlock_doors", "Last Unlock"),
+    ("flash_lights", "Last Flash Lights"),
+    ("sound_horn", "Last Horn"),
+    ("force_refresh", "Last Status Refresh"),
+    ("update_location", "Last Location Update"),
+)
+_PHEV_COMMAND_SENSORS: tuple[tuple[str, str], ...] = (
+    ("start_charge", "Last Charge Start"),
+    ("stop_charge", "Last Charge Stop"),
+)
+
+
+class MitsubishiCommandConfirmedSensor(MitsubishiVehicleEntity, RestoreSensor):
+    """Time the backend last confirmed a remote command sent from Home Assistant.
+
+    Updated only after the command's request reaches its completed status, so a
+    failed or timed-out command leaves the value unchanged.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:check-circle-outline"
+
+    def __init__(
+        self,
+        coordinator: MitsubishiConnectCoordinator,
+        vin: str,
+        command: str,
+        name: str,
+    ) -> None:
+        super().__init__(coordinator, vin, f"last_{command}")
+        self._command = command
+        self._attr_name = name
+        self._attr_translation_key = f"last_{command}"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._command not in self.vehicle.last_confirmed:
+            last = await self.async_get_last_sensor_data()
+            if last is not None and isinstance(last.native_value, datetime):
+                self.vehicle.last_confirmed[self._command] = last.native_value
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.vehicle.last_confirmed.get(self._command)
 
 
 class MitsubishiBatterySensor(MitsubishiVehicleEntity, SensorEntity):

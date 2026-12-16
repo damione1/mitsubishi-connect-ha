@@ -7,13 +7,14 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import MitsubishiApiClient, MitsubishiApiError, MitsubishiAuthError
 from .const import (
@@ -52,6 +53,8 @@ class VehicleState:
     steering_heater: bool = False
     # Cooldown tracker for active vehicle wake (refreshVSR)
     last_force_refresh_monotonic: float = 0.0
+    # Time the backend confirmed each remote command, keyed by command name
+    last_confirmed: dict[str, datetime] = field(default_factory=dict)
 
 
 # Powertrain hints from the vehicle list. Charge entities are created only when
@@ -117,6 +120,9 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
                 CONF_TEMP_UNIT, self.entry.data.get(CONF_TEMP_UNIT, "C")
             )
         ).upper()
+
+    def _confirm(self, state: VehicleState, command: str) -> None:
+        state.last_confirmed[command] = dt_util.utcnow()
 
     def _lock_for(self, vin: str) -> asyncio.Lock:
         if vin not in self._cmd_locks:
@@ -205,6 +211,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.lock_door(vin, pin=self.pin, internal_vin=state.internal_vin)
+                self._confirm(state, "lock_doors")
                 state.optimistic_locked = True
                 self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
@@ -218,6 +225,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.unlock_door(vin, pin=pin, internal_vin=state.internal_vin)
+                self._confirm(state, "unlock_doors")
                 state.optimistic_locked = False
                 self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
@@ -244,6 +252,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
                     internal_vin=state.internal_vin,
                 )
                 state.engine["isEngineOn"] = True
+                self._confirm(state, "start_engine")
                 state.engine["targetTemperature"] = state.target_temperature
                 state.engine["temperatureUnit"] = state.temperature_unit
                 self.async_set_updated_data(self.data)
@@ -259,6 +268,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.stop_engine(vin, pin=None, internal_vin=state.internal_vin)
+                self._confirm(state, "stop_engine")
                 state.engine["isEngineOn"] = False
                 self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
@@ -271,6 +281,8 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.start_light(vin, pin=self.pin, internal_vin=state.internal_vin)
+                self._confirm(state, "flash_lights")
+                self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
                 raise ConfigEntryAuthFailed(str(err)) from err
             except MitsubishiApiError as err:
@@ -281,6 +293,8 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.start_horn(vin, pin=self.pin, internal_vin=state.internal_vin)
+                self._confirm(state, "sound_horn")
+                self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
                 raise ConfigEntryAuthFailed(str(err)) from err
             except MitsubishiApiError as err:
@@ -300,6 +314,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
             try:
                 await self.api.refresh_vsr(vin, internal_vin=state.internal_vin)
                 state.last_force_refresh_monotonic = time.monotonic()
+                self._confirm(state, "force_refresh")
                 vsr, engine = await asyncio.gather(
                     self.api.get_vsr(vin, state.internal_vin),
                     self.api.get_engine_details(vin, state.internal_vin),
@@ -319,6 +334,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
                 loc = await self.api.get_location(
                     vin, pin=self.pin, internal_vin=state.internal_vin
                 )
+                self._confirm(state, "update_location")
                 state.location = loc or {}
                 self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
@@ -331,6 +347,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.start_charge(vin, pin=self.pin, internal_vin=state.internal_vin)
+                self._confirm(state, "start_charge")
                 state.charge["isRealCharging"] = True
                 self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:
@@ -343,6 +360,7 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
         async with self._lock_for(vin):
             try:
                 await self.api.stop_charge(vin, pin=self.pin, internal_vin=state.internal_vin)
+                self._confirm(state, "stop_charge")
                 state.charge["isRealCharging"] = False
                 self.async_set_updated_data(self.data)
             except MitsubishiAuthError as err:

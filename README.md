@@ -91,13 +91,15 @@ Files under `/config/www` are served without authentication and cached for 31 da
 | Domain | Entities |
 |---|---|
 | `button` | Start Engine, Stop Engine, Lock Doors, Unlock Doors, Flash Lights, Sound Horn, Refresh Vehicle Status (10-min cooldown), Update GPS Location, plus Start Charging and Stop Charging on PHEV/EV |
-| `sensor` | Odometer, Fuel Range, Target Cabin Temperature, Last Telemetry Update, plus Battery and Time to Full Charge on PHEV/EV |
+| `sensor` | Odometer, Fuel Range, Target Cabin Temperature, Last Telemetry Update, plus Battery and Time to Full Charge on PHEV/EV. Command confirmations: Last Remote Start, Last Remote Stop, Last Lock, Last Unlock, Last Flash Lights, Last Horn, Last Status Refresh, Last Location Update, plus Last Charge Start and Last Charge Stop on PHEV/EV |
 | `binary_sensor` | Engine, 4 doors, Hood, Trunk, Headlights, Brake Warning, Engine Oil Warning, plus windows when reported, plus Charging Cable and Charging on PHEV/EV |
 | `switch` | Configuration presets: Remote Start Front Defrost, Rear Defrost, Steering Wheel Heater |
 | `number` | Configuration preset: Remote Start Temperature (`16–30 °C` / `60–86 °F`) |
 | `device_tracker` | Vehicle location, updated on demand |
 
 The PHEV/EV entities appear only when the vehicle reports as a plug-in model. Locks and the engine are exposed as action buttons rather than `lock` and `switch` entities, because the API does not report a reliable lock state. The trunk, hood and windows are read-only: the API has no command to open or close them.
+
+Each command confirmation sensor holds the time the backend confirmed that command, sent from Home Assistant, as completed. It changes only on success, so a failed or timed-out command leaves it untouched, and it survives restarts. Trigger automations on these sensors rather than on the button entities: a button records its press before the command is even sent. Update GPS Location has no tracked request, so its sensor reflects a successful API reply.
 
 ## Account Safety
 
