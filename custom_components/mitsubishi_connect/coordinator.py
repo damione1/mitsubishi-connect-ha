@@ -55,6 +55,8 @@ class VehicleState:
     last_force_refresh_monotonic: float = 0.0
     # Time the backend confirmed each remote command, keyed by command name
     last_confirmed: dict[str, datetime] = field(default_factory=dict)
+    # When a poll first saw the engine flip from off to on (e.g. started from the app)
+    engine_on_detected: datetime | None = None
 
 
 # Powertrain hints from the vehicle list. Charge entities are created only when
@@ -162,6 +164,8 @@ class MitsubishiConnectCoordinator(DataUpdateCoordinator[dict[str, VehicleState]
                     state.info = v
                     state.internal_vin = internal_vin
                     state.vsr = vsr or {}
+                    if (engine or {}).get("isEngineOn") and not state.engine.get("isEngineOn"):
+                        state.engine_on_detected = dt_util.utcnow()
                     state.engine = engine or {}
                     state.is_phev = is_phev
                     state.charge = charge

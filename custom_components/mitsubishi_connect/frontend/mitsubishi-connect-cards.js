@@ -3,7 +3,7 @@ const DOMAIN = "mitsubishi_connect";
 // Cached telemetry can keep reporting the engine as running long after it has
 // stopped (a stale "on" that persists for hours). Past this age, with no fresher
 // sign of life, treat it as stopped so the dashboard offers Start, not only Stop.
-const ENGINE_STALE_MS = 10 * 60 * 1000;
+const ENGINE_STALE_MS = 15 * 60 * 1000;
 
 const ROLES = {
   lock: { domain: "button", key: "lock_doors", suffixes: ["lock_doors"] },

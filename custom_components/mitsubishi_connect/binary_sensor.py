@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import MitsubishiConnectCoordinator
 from .entity import MitsubishiVehicleEntity
+
+# The backend keeps reporting isEngineOn for hours after a remote start ends,
+# so "on" is trusted only this long after fresh evidence the engine started.
+ENGINE_RUN_WINDOW = timedelta(minutes=15)
 
 DOOR_POSITIONS: list[tuple[str, str, BinarySensorDeviceClass]] = [
     ("doorFrontLeft", "Front Left Door", BinarySensorDeviceClass.DOOR),
@@ -77,10 +85,59 @@ class MitsubishiEngineRunningSensor(MitsubishiVehicleEntity, BinarySensorEntity)
     def __init__(self, coordinator: MitsubishiConnectCoordinator, vin: str) -> None:
         super().__init__(coordinator, vin, "engine_running")
 
+    _unsub_expiry: CALLBACK_TYPE | None = None
+
+    def _started_at(self) -> datetime | None:
+        times = [
+            t
+            for t in (
+                self.vehicle.last_confirmed.get("start_engine"),
+                self.vehicle.engine_on_detected,
+            )
+            if t is not None
+        ]
+        return max(times) if times else None
+
     @property
     def is_on(self) -> bool | None:
         val = self.vehicle.engine.get("isEngineOn")
-        return bool(val) if val is not None else None
+        if val is None:
+            return None
+        if not val:
+            return False
+        started = self._started_at()
+        return started is not None and dt_util.utcnow() - started < ENGINE_RUN_WINDOW
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_expiry)
+        self._schedule_expiry()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._schedule_expiry()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _cancel_expiry(self) -> None:
+        if self._unsub_expiry is not None:
+            self._unsub_expiry()
+            self._unsub_expiry = None
+
+    @callback
+    def _schedule_expiry(self) -> None:
+        self._cancel_expiry()
+        started = self._started_at()
+        if started is None:
+            return
+        remaining = (started + ENGINE_RUN_WINDOW - dt_util.utcnow()).total_seconds()
+        if remaining > 0:
+            self._unsub_expiry = async_call_later(self.hass, remaining + 1, self._expired)
+
+    @callback
+    def _expired(self, _now: datetime) -> None:
+        self._unsub_expiry = None
+        self.async_write_ha_state()
 
 
 class MitsubishiDoorSensor(MitsubishiVehicleEntity, BinarySensorEntity):

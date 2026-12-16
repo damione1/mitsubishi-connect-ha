@@ -99,6 +99,8 @@ Files under `/config/www` are served without authentication and cached for 31 da
 
 The PHEV/EV entities appear only when the vehicle reports as a plug-in model. Locks and the engine are exposed as action buttons rather than `lock` and `switch` entities, because the API does not report a reliable lock state. The trunk, hood and windows are read-only: the API has no command to open or close them.
 
+The Engine sensor reports running only for 15 minutes after a confirmed remote start from Home Assistant, or after a poll sees it switch from off to on. The backend keeps reporting a remote-started engine as on for hours, so past that window it reads as stopped. A remote stop turns it off right away.
+
 Each command confirmation sensor holds the time the backend confirmed that command, sent from Home Assistant, as completed. It changes only on success, so a failed or timed-out command leaves it untouched, and it survives restarts. Trigger automations on these sensors rather than on the button entities: a button records its press before the command is even sent. Update GPS Location has no tracked request, so its sensor reflects a successful API reply.
 
 ## Account Safety
